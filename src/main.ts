@@ -98,6 +98,25 @@ createWall(12, wallH, 0.35, -6, wallH / 2, 0)
 createWall(8, wallH, 0.35, 7, wallH / 2, -5)
 createWall(0.35, wallH, 10, 2, wallH / 2, 5)
 
+// Simple collision boxes (AABB) for walls + crates
+// Format: { minX, maxX, minZ, maxZ }
+const colliders: { minX: number; maxX: number; minZ: number; maxZ: number }[] = [
+  // Outer walls (thickened a bit for player radius)
+  { minX: -15.4, maxX: 15.4, minZ: -15.4, maxZ: -14.6 }, // back
+  { minX: -15.4, maxX: 15.4, minZ: 14.6, maxZ: 15.4 },   // front
+  { minX: -15.4, maxX: -14.6, minZ: -15.4, maxZ: 15.4 }, // left
+  { minX: 14.6, maxX: 15.4, minZ: -15.4, maxZ: 15.4 },   // right
+  // Internal walls
+  { minX: -12.2, maxX: 0.2, minZ: -0.3, maxZ: 0.3 },     // horizontal divider
+  { minX: 2.8, maxX: 11.2, minZ: -5.3, maxZ: -4.7 },     // other horizontal
+  { minX: 1.7, maxX: 2.3, minZ: 0, maxZ: 10 },           // vertical
+]
+
+function addCrateCollider(x: number, z: number, scale = 1) {
+  const s = 0.55 * scale + 0.15 // half-size + player padding
+  colliders.push({ minX: x - s, maxX: x + s, minZ: z - s, maxZ: z + s })
+}
+
 function createCrate(x: number, z: number, scale = 1) {
   const geo = new THREE.BoxGeometry(1.1 * scale, 1.1 * scale, 1.1 * scale)
   const mat = new THREE.MeshStandardMaterial({ color: 0x5c4a32, roughness: 0.7 })
@@ -106,6 +125,7 @@ function createCrate(x: number, z: number, scale = 1) {
   mesh.castShadow = true
   mesh.receiveShadow = true
   scene.add(mesh)
+  addCrateCollider(x, z, scale)
 }
 createCrate(-4, -3)
 createCrate(-5.2, -2.8, 0.8)
@@ -114,29 +134,34 @@ createCrate(8, -7)
 createCrate(-8, 8)
 
 // ─────────────────────────────────────────────
-// Dummy targets
+// Dummy targets (grouped so head + body die together)
 // ─────────────────────────────────────────────
-const targets: THREE.Mesh[] = []
+const targets: THREE.Group[] = []
 function createTarget(x: number, z: number) {
+  const group = new THREE.Group()
+  group.position.set(x, 0, z)
+
   const body = new THREE.Mesh(
     new THREE.CylinderGeometry(0.35, 0.4, 1.5, 12),
     new THREE.MeshStandardMaterial({ color: 0x8b2e2e })
   )
-  body.position.set(x, 0.75, z)
+  body.position.y = 0.75
   body.castShadow = true
-  scene.add(body)
+  group.add(body)
 
   const head = new THREE.Mesh(
     new THREE.SphereGeometry(0.28, 12, 12),
     new THREE.MeshStandardMaterial({ color: 0xc4a484 })
   )
-  head.position.set(x, 1.7, z)
+  head.position.y = 1.7
   head.castShadow = true
-  scene.add(head)
+  group.add(head)
 
-  body.userData.isTarget = true
-  body.userData.health = 100
-  targets.push(body)
+  group.userData.isTarget = true
+  group.userData.health = 100
+  group.userData.body = body
+  scene.add(group)
+  targets.push(group)
 }
 createTarget(-8, -8)
 createTarget(9, 6)
@@ -363,21 +388,29 @@ function shoot() {
   updateHUD()
 
   raycaster.setFromCamera(new THREE.Vector2(0, 0), camera)
-  const intersects = raycaster.intersectObjects(targets, false)
+  // recursive: true so we hit children (body/head) inside the group
+  const intersects = raycaster.intersectObjects(targets, true)
 
   if (intersects.length > 0) {
-    const hit = intersects[0].object as THREE.Mesh
-    if (hit.userData.isTarget) {
-      hit.userData.health -= 35
+    // Walk up to the group
+    let obj: THREE.Object3D | null = intersects[0].object
+    while (obj && !obj.userData.isTarget) {
+      obj = obj.parent
+    }
+    if (obj && obj.userData.isTarget && obj.userData.health > 0) {
+      obj.userData.health -= 35
       showHitMarker()
 
-      const mat = hit.material as THREE.MeshStandardMaterial
-      mat.emissive.setHex(0x440000)
-      setTimeout(() => mat.emissive.setHex(0x000000), 80)
+      // Flash the body
+      const body = obj.userData.body as THREE.Mesh
+      if (body) {
+        const mat = body.material as THREE.MeshStandardMaterial
+        mat.emissive.setHex(0x440000)
+        setTimeout(() => mat.emissive.setHex(0x000000), 80)
+      }
 
-      if (hit.userData.health <= 0) {
-        hit.position.y = -10
-        hit.visible = false
+      if (obj.userData.health <= 0) {
+        obj.visible = false // hides whole group (body + head)
       }
     }
   }
@@ -485,6 +518,40 @@ const clock = new THREE.Clock()
 const playerHeight = 1.6
 const speed = 6.5
 const sprintMult = 1.55
+const playerRadius = 0.35
+
+function resolveCollisions() {
+  const pos = camera.position
+  for (const c of colliders) {
+    // Expand collider by player radius
+    const minX = c.minX - playerRadius
+    const maxX = c.maxX + playerRadius
+    const minZ = c.minZ - playerRadius
+    const maxZ = c.maxZ + playerRadius
+
+    if (pos.x > minX && pos.x < maxX && pos.z > minZ && pos.z < maxZ) {
+      // Push out on the axis with smallest overlap
+      const overlapX = Math.min(pos.x - minX, maxX - pos.x)
+      const overlapZ = Math.min(pos.z - minZ, maxZ - pos.z)
+
+      if (overlapX < overlapZ) {
+        // Push on X
+        if (pos.x - minX < maxX - pos.x) {
+          pos.x = minX
+        } else {
+          pos.x = maxX
+        }
+      } else {
+        // Push on Z
+        if (pos.z - minZ < maxZ - pos.z) {
+          pos.z = minZ
+        } else {
+          pos.z = maxZ
+        }
+      }
+    }
+  }
+}
 
 function animate() {
   requestAnimationFrame(animate)
@@ -533,6 +600,7 @@ function animate() {
     }
 
     camera.position.y = playerHeight
+    resolveCollisions()
 
     if (state.isShooting) shoot()
   }
