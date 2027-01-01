@@ -3,13 +3,18 @@ import { PointerLockControls } from 'three/addons/controls/PointerLockControls.j
 import './style.css'
 
 // ─────────────────────────────────────────────
+// Device detection
+// ─────────────────────────────────────────────
+const isMobile = ('ontouchstart' in window) || navigator.maxTouchPoints > 0
+
+// ─────────────────────────────────────────────
 // Game state
 // ─────────────────────────────────────────────
 const state = {
   health: 100,
   ammo: 30,
   reserve: 90,
-  isLocked: false,
+  isPlaying: false,
   isShooting: false,
   lastShot: 0,
   fireRate: 120, // ms between shots
@@ -24,6 +29,10 @@ scene.fog = new THREE.Fog(0x1a1e26, 12, 45)
 
 const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 100)
 camera.position.set(0, 1.6, 0)
+
+// Euler for mobile look (yaw / pitch)
+const euler = new THREE.Euler(0, 0, 0, 'YXZ')
+const PI_2 = Math.PI / 2
 
 const renderer = new THREE.WebGLRenderer({ antialias: true })
 renderer.setSize(window.innerWidth, window.innerHeight)
@@ -50,7 +59,6 @@ dirLight.shadow.camera.top = 15
 dirLight.shadow.camera.bottom = -15
 scene.add(dirLight)
 
-// Soft fill from ceiling
 const hemi = new THREE.HemisphereLight(0x8899aa, 0x222222, 0.35)
 scene.add(hemi)
 
@@ -73,7 +81,6 @@ function createWall(w: number, h: number, d: number, x: number, y: number, z: nu
   return mesh
 }
 
-// Floor
 const floorGeo = new THREE.PlaneGeometry(30, 30)
 const floorMat = new THREE.MeshStandardMaterial({ color: 0x2a2e36, roughness: 0.9 })
 const floor = new THREE.Mesh(floorGeo, floorMat)
@@ -81,21 +88,16 @@ floor.rotation.x = -Math.PI / 2
 floor.receiveShadow = true
 scene.add(floor)
 
-// Outer walls of a simple rectangular building
 const wallH = 3.2
-createWall(30, wallH, 0.4, 0, wallH / 2, -15) // back
-createWall(30, wallH, 0.4, 0, wallH / 2, 15)  // front
-createWall(0.4, wallH, 30, -15, wallH / 2, 0)  // left
-createWall(0.4, wallH, 30, 15, wallH / 2, 0)   // right
+createWall(30, wallH, 0.4, 0, wallH / 2, -15)
+createWall(30, wallH, 0.4, 0, wallH / 2, 15)
+createWall(0.4, wallH, 30, -15, wallH / 2, 0)
+createWall(0.4, wallH, 30, 15, wallH / 2, 0)
 
-// Internal dividing walls (create rooms)
 createWall(12, wallH, 0.35, -6, wallH / 2, 0)
 createWall(8, wallH, 0.35, 7, wallH / 2, -5)
 createWall(0.35, wallH, 10, 2, wallH / 2, 5)
 
-// Doorway gaps are left open for now (Phase 2 will add doors)
-
-// Simple crates for cover
 function createCrate(x: number, z: number, scale = 1) {
   const geo = new THREE.BoxGeometry(1.1 * scale, 1.1 * scale, 1.1 * scale)
   const mat = new THREE.MeshStandardMaterial({ color: 0x5c4a32, roughness: 0.7 })
@@ -112,7 +114,7 @@ createCrate(8, -7)
 createCrate(-8, 8)
 
 // ─────────────────────────────────────────────
-// Dummy targets (Phase 1 placeholders for enemies)
+// Dummy targets
 // ─────────────────────────────────────────────
 const targets: THREE.Mesh[] = []
 function createTarget(x: number, z: number) {
@@ -132,7 +134,6 @@ function createTarget(x: number, z: number) {
   head.castShadow = true
   scene.add(head)
 
-  // Store body as hittable
   body.userData.isTarget = true
   body.userData.health = 100
   targets.push(body)
@@ -143,7 +144,7 @@ createTarget(0, -10)
 createTarget(10, -4)
 
 // ─────────────────────────────────────────────
-// Player controls
+// Desktop controls (PointerLock)
 // ─────────────────────────────────────────────
 const controls = new PointerLockControls(camera, document.body)
 
@@ -151,7 +152,9 @@ const velocity = new THREE.Vector3()
 const direction = new THREE.Vector3()
 const move = { forward: false, backward: false, left: false, right: false, sprint: false }
 
+// Keyboard
 document.addEventListener('keydown', (e) => {
+  if (!state.isPlaying && !isMobile) return
   switch (e.code) {
     case 'KeyW': move.forward = true; break
     case 'KeyS': move.backward = true; break
@@ -172,9 +175,9 @@ document.addEventListener('keyup', (e) => {
   }
 })
 
-// Shooting
+// Desktop shooting
 document.addEventListener('mousedown', (e) => {
-  if (!state.isLocked || e.button !== 0) return
+  if (!state.isPlaying || isMobile || e.button !== 0) return
   state.isShooting = true
   shoot()
 })
@@ -182,22 +185,182 @@ document.addEventListener('mouseup', (e) => {
   if (e.button === 0) state.isShooting = false
 })
 
+// ─────────────────────────────────────────────
+// Mobile controls
+// ─────────────────────────────────────────────
+let joystickActive = false
+let joystickVec = { x: 0, y: 0 } // -1 to 1
+let lookTouchId: number | null = null
+let lastLookX = 0
+let lastLookY = 0
+const lookSensitivity = 0.0045
+
+function setupMobileControls() {
+  const container = document.createElement('div')
+  container.id = 'mobile-controls'
+  container.innerHTML = `
+    <div class="joystick-zone" id="joystick-zone">
+      <div class="joystick-base">
+        <div class="joystick-knob" id="joystick-knob"></div>
+      </div>
+    </div>
+    <div class="look-zone" id="look-zone"></div>
+    <button class="mobile-btn" id="btn-fire">FIRE</button>
+    <button class="mobile-btn" id="btn-reload">RELOAD</button>
+    <button class="mobile-btn" id="btn-sprint">SPRINT</button>
+  `
+  document.body.appendChild(container)
+
+  const zone = document.getElementById('joystick-zone')!
+  const knob = document.getElementById('joystick-knob')!
+  const lookZone = document.getElementById('look-zone')!
+  const btnFire = document.getElementById('btn-fire')!
+  const btnReload = document.getElementById('btn-reload')!
+  const btnSprint = document.getElementById('btn-sprint')!
+
+  // Joystick
+  const maxDist = 42
+
+  function updateJoystick(clientX: number, clientY: number) {
+    const rect = zone.getBoundingClientRect()
+    const cx = rect.left + rect.width / 2
+    const cy = rect.top + rect.height / 2
+    let dx = clientX - cx
+    let dy = clientY - cy
+    const dist = Math.sqrt(dx * dx + dy * dy)
+    if (dist > maxDist) {
+      dx = (dx / dist) * maxDist
+      dy = (dy / dist) * maxDist
+    }
+    knob.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`
+    joystickVec.x = dx / maxDist
+    joystickVec.y = dy / maxDist
+  }
+
+  function resetJoystick() {
+    knob.style.transform = 'translate(-50%, -50%)'
+    joystickVec.x = 0
+    joystickVec.y = 0
+    joystickActive = false
+  }
+
+  zone.addEventListener('touchstart', (e) => {
+    e.preventDefault()
+    joystickActive = true
+    const t = e.changedTouches[0]
+    updateJoystick(t.clientX, t.clientY)
+  }, { passive: false })
+
+  zone.addEventListener('touchmove', (e) => {
+    e.preventDefault()
+    if (!joystickActive) return
+    const t = e.changedTouches[0]
+    updateJoystick(t.clientX, t.clientY)
+  }, { passive: false })
+
+  zone.addEventListener('touchend', (e) => {
+    e.preventDefault()
+    resetJoystick()
+  }, { passive: false })
+
+  zone.addEventListener('touchcancel', resetJoystick)
+
+  // Look (right side drag)
+  lookZone.addEventListener('touchstart', (e) => {
+    e.preventDefault()
+    const t = e.changedTouches[0]
+    lookTouchId = t.identifier
+    lastLookX = t.clientX
+    lastLookY = t.clientY
+  }, { passive: false })
+
+  lookZone.addEventListener('touchmove', (e) => {
+    e.preventDefault()
+    if (lookTouchId === null) return
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      const t = e.changedTouches[i]
+      if (t.identifier === lookTouchId) {
+        const dx = t.clientX - lastLookX
+        const dy = t.clientY - lastLookY
+        lastLookX = t.clientX
+        lastLookY = t.clientY
+
+        euler.setFromQuaternion(camera.quaternion)
+        euler.y -= dx * lookSensitivity
+        euler.x -= dy * lookSensitivity
+        euler.x = Math.max(-PI_2 + 0.1, Math.min(PI_2 - 0.1, euler.x))
+        camera.quaternion.setFromEuler(euler)
+        break
+      }
+    }
+  }, { passive: false })
+
+  lookZone.addEventListener('touchend', (e) => {
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      if (e.changedTouches[i].identifier === lookTouchId) {
+        lookTouchId = null
+        break
+      }
+    }
+  })
+
+  // Fire button
+  const startFire = (e: Event) => {
+    e.preventDefault()
+    state.isShooting = true
+    btnFire.classList.add('active')
+    shoot()
+  }
+  const stopFire = () => {
+    state.isShooting = false
+    btnFire.classList.remove('active')
+  }
+  btnFire.addEventListener('touchstart', startFire, { passive: false })
+  btnFire.addEventListener('touchend', stopFire)
+  btnFire.addEventListener('touchcancel', stopFire)
+
+  // Reload
+  btnReload.addEventListener('touchstart', (e) => {
+    e.preventDefault()
+    reload()
+  }, { passive: false })
+
+  // Sprint
+  btnSprint.addEventListener('touchstart', (e) => {
+    e.preventDefault()
+    move.sprint = true
+    btnSprint.classList.add('active')
+  }, { passive: false })
+  btnSprint.addEventListener('touchend', () => {
+    move.sprint = false
+    btnSprint.classList.remove('active')
+  })
+  btnSprint.addEventListener('touchcancel', () => {
+    move.sprint = false
+    btnSprint.classList.remove('active')
+  })
+}
+
+if (isMobile) {
+  setupMobileControls()
+}
+
+// ─────────────────────────────────────────────
+// Shooting & combat
+// ─────────────────────────────────────────────
 const raycaster = new THREE.Raycaster()
 const hitMarker = document.createElement('div')
 hitMarker.id = 'hit-marker'
 document.body.appendChild(hitMarker)
 
 function shoot() {
-  if (state.ammo <= 0) return
+  if (state.ammo <= 0 || !state.isPlaying) return
   const now = performance.now()
   if (now - state.lastShot < state.fireRate) return
 
   state.lastShot = now
   state.ammo--
   updateHUD()
-
-  // Muzzle flash (simple)
-  // TODO Phase 2: proper weapon model + particles
 
   raycaster.setFromCamera(new THREE.Vector2(0, 0), camera)
   const intersects = raycaster.intersectObjects(targets, false)
@@ -208,16 +371,13 @@ function shoot() {
       hit.userData.health -= 35
       showHitMarker()
 
-      // Visual feedback
       const mat = hit.material as THREE.MeshStandardMaterial
       mat.emissive.setHex(0x440000)
       setTimeout(() => mat.emissive.setHex(0x000000), 80)
 
       if (hit.userData.health <= 0) {
-        // "Kill" – drop the target
         hit.position.y = -10
         hit.visible = false
-        // Also hide head if we can find it (simple approach for Phase 1)
       }
     }
   }
@@ -257,36 +417,65 @@ function updateHUD() {
 }
 
 // ─────────────────────────────────────────────
-// Instructions / Lock screen
+// Start screen
 // ─────────────────────────────────────────────
 const instructions = document.createElement('div')
 instructions.id = 'instructions'
-instructions.innerHTML = `
-  <h1>SWAT CLEAR</h1>
-  <p>Phase 1 – Foundation Prototype</p>
-  <p style="margin-top:16px">
-    <span class="key">W A S D</span> Move<br>
-    <span class="key">Shift</span> Sprint<br>
-    <span class="key">Mouse</span> Look<br>
-    <span class="key">LMB</span> Shoot<br>
-    <span class="key">R</span> Reload
-  </p>
-  <button id="start-btn">ENTER MISSION</button>
-`
+
+if (isMobile) {
+  instructions.innerHTML = `
+    <h1>SWAT CLEAR</h1>
+    <p>Phase 1 – Mobile Ready</p>
+    <p style="margin-top:14px; font-size:13px; line-height:1.7">
+      <strong>Left stick</strong> — Move<br>
+      <strong>Right side</strong> — Look / Aim<br>
+      <strong>FIRE</strong> — Shoot<br>
+      <strong>RELOAD</strong> / <strong>SPRINT</strong>
+    </p>
+    <button id="start-btn">ENTER MISSION</button>
+  `
+} else {
+  instructions.innerHTML = `
+    <h1>SWAT CLEAR</h1>
+    <p>Phase 1 – Foundation Prototype</p>
+    <p style="margin-top:14px">
+      <span class="key">W A S D</span> Move<br>
+      <span class="key">Shift</span> Sprint<br>
+      <span class="key">Mouse</span> Look<br>
+      <span class="key">LMB</span> Shoot<br>
+      <span class="key">R</span> Reload
+    </p>
+    <button id="start-btn">ENTER MISSION</button>
+  `
+}
+
 document.body.appendChild(instructions)
 
 document.getElementById('start-btn')!.addEventListener('click', () => {
-  controls.lock()
+  startGame()
 })
 
+function startGame() {
+  state.isPlaying = true
+  instructions.style.display = 'none'
+
+  if (isMobile) {
+    document.getElementById('mobile-controls')?.classList.add('visible')
+  } else {
+    controls.lock()
+  }
+}
+
 controls.addEventListener('lock', () => {
-  state.isLocked = true
+  state.isPlaying = true
   instructions.style.display = 'none'
 })
 
 controls.addEventListener('unlock', () => {
-  state.isLocked = false
-  instructions.style.display = 'block'
+  if (!isMobile) {
+    state.isPlaying = false
+    instructions.style.display = 'block'
+  }
 })
 
 // ─────────────────────────────────────────────
@@ -302,34 +491,55 @@ function animate() {
 
   const delta = Math.min(clock.getDelta(), 0.05)
 
-  if (state.isLocked) {
-    // Movement
+  if (state.isPlaying) {
     velocity.x -= velocity.x * 8.0 * delta
     velocity.z -= velocity.z * 8.0 * delta
 
-    direction.z = Number(move.forward) - Number(move.backward)
-    direction.x = Number(move.right) - Number(move.left)
-    direction.normalize()
+    if (isMobile) {
+      // Joystick movement
+      direction.z = -joystickVec.y
+      direction.x = joystickVec.x
+      direction.normalize()
 
-    const currentSpeed = move.sprint ? speed * sprintMult : speed
+      const currentSpeed = move.sprint ? speed * sprintMult : speed
+      if (Math.abs(joystickVec.x) > 0.1 || Math.abs(joystickVec.y) > 0.1) {
+        velocity.z -= direction.z * currentSpeed * delta
+        velocity.x -= direction.x * currentSpeed * delta
+      }
 
-    if (move.forward || move.backward) velocity.z -= direction.z * currentSpeed * delta
-    if (move.left || move.right) velocity.x -= direction.x * currentSpeed * delta
+      // Manual move relative to camera facing
+      const forward = new THREE.Vector3()
+      camera.getWorldDirection(forward)
+      forward.y = 0
+      forward.normalize()
 
-    controls.moveRight(-velocity.x * delta * 12)
-    controls.moveForward(-velocity.z * delta * 12)
+      const right = new THREE.Vector3()
+      right.crossVectors(forward, new THREE.Vector3(0, 1, 0)).normalize()
 
-    // Keep player on floor
+      camera.position.addScaledVector(forward, -velocity.z * delta * 12)
+      camera.position.addScaledVector(right, -velocity.x * delta * 12)
+    } else {
+      // Desktop PointerLock movement
+      direction.z = Number(move.forward) - Number(move.backward)
+      direction.x = Number(move.right) - Number(move.left)
+      direction.normalize()
+
+      const currentSpeed = move.sprint ? speed * sprintMult : speed
+      if (move.forward || move.backward) velocity.z -= direction.z * currentSpeed * delta
+      if (move.left || move.right) velocity.x -= direction.x * currentSpeed * delta
+
+      controls.moveRight(-velocity.x * delta * 12)
+      controls.moveForward(-velocity.z * delta * 12)
+    }
+
     camera.position.y = playerHeight
 
-    // Continuous fire while holding
     if (state.isShooting) shoot()
   }
 
   renderer.render(scene, camera)
 }
 
-// Resize
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight
   camera.updateProjectionMatrix()
@@ -338,4 +548,4 @@ window.addEventListener('resize', () => {
 
 animate()
 
-console.log('%c SWAT CLEAR – Phase 1 loaded', 'color:#4ade80;font-weight:bold')
+console.log(`%c SWAT CLEAR – Phase 1 (${isMobile ? 'Mobile' : 'Desktop'}) loaded`, 'color:#4ade80;font-weight:bold')
