@@ -284,19 +284,15 @@
   }
 }
 
-/* Landscape mobile */
-@media (max-height: 500px) and (orientation: landscape),
-       (max-width: 950px) and (orientation: landscape) and (pointer: coarse) {
+/* Landscape – triggers whenever screen is wider than tall */
+@media (orientation: landscape), (min-aspect-ratio: 13/9) {
   .joystick-zone {
     width: 110px;
     height: 110px;
     bottom: max(16px, env(safe-area-inset-bottom, 12px));
     left: max(16px, env(safe-area-inset-left, 12px));
   }
-  .joystick-knob {
-    width: 46px;
-    height: 46px;
-  }
+  .joystick-knob { width: 46px; height: 46px; }
   #btn-fire {
     width: 72px;
     height: 72px;
@@ -318,10 +314,7 @@
     left: calc(max(16px, env(safe-area-inset-left, 12px)) + 128px);
     font-size: 9px;
   }
-  .look-zone {
-    width: 55%;
-    height: 100%;
-  }
+  .look-zone { width: 55%; height: 100%; }
   #ammo {
     bottom: max(12px, env(safe-area-inset-bottom, 8px));
     right: 110px;
@@ -332,10 +325,7 @@
     left: 150px;
     font-size: 15px;
   }
-  #instructions {
-    padding: 18px 22px;
-    max-width: 340px;
-  }
+  #instructions { padding: 18px 22px; max-width: 340px; }
   #instructions h1 { font-size: 20px; }
   #instructions p { font-size: 12px; }
 }
