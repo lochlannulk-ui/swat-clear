@@ -7,7 +7,7 @@ const isMobile = ('ontouchstart' in window) || navigator.maxTouchPoints > 0
 const state = {
   health: 100, ammo: 30, reserve: 90, isPlaying: false, isShooting: false,
   lastShot: 0, fireRate: 120, isDead: false, lastDamageTime: 0,
-  recoilPitch: 0, recoilYaw: 0,
+  recoilPitch: 0, recoilYaw: 0, cleared: false,
 }
 
 const scene = new THREE.Scene()
@@ -39,17 +39,12 @@ function createWall(w: number, h: number, d: number, x: number, y: number, z: nu
     new THREE.BoxGeometry(w, h, d),
     new THREE.MeshStandardMaterial({ color: 0x3a3f4a, roughness: 0.85, metalness: 0.05 })
   )
-  mesh.position.set(x, y, z)
-  mesh.castShadow = true
-  mesh.receiveShadow = true
-  scene.add(mesh)
-  return mesh
+  mesh.position.set(x, y, z); mesh.castShadow = true; mesh.receiveShadow = true
+  scene.add(mesh); return mesh
 }
 
 const floor = new THREE.Mesh(new THREE.PlaneGeometry(30, 30), new THREE.MeshStandardMaterial({ color: 0x2a2e36, roughness: 0.9 }))
-floor.rotation.x = -Math.PI / 2
-floor.receiveShadow = true
-scene.add(floor)
+floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; scene.add(floor)
 
 const wallH = 3.2
 createWall(30, wallH, 0.4, 0, wallH / 2, -15)
@@ -79,11 +74,8 @@ function createCrate(x: number, z: number, scale = 1) {
     new THREE.BoxGeometry(1.1 * scale, 1.1 * scale, 1.1 * scale),
     new THREE.MeshStandardMaterial({ color: 0x5c4a32, roughness: 0.7 })
   )
-  mesh.position.set(x, 0.55 * scale, z)
-  mesh.castShadow = true
-  mesh.receiveShadow = true
-  scene.add(mesh)
-  addCrateCollider(x, z, scale)
+  mesh.position.set(x, 0.55 * scale, z); mesh.castShadow = true; mesh.receiveShadow = true
+  scene.add(mesh); addCrateCollider(x, z, scale)
 }
 createCrate(-4, -3); createCrate(-5.2, -2.8, 0.8); createCrate(6, 4); createCrate(8, -7); createCrate(-8, 8)
 
@@ -111,7 +103,7 @@ createEnemy(-8, -8); createEnemy(9, 6); createEnemy(0, -10); createEnemy(10, -4)
 const targets = enemies.map(e => e.group)
 
 function damagePlayer(amount: number) {
-  if (state.isDead || !state.isPlaying) return
+  if (state.isDead || !state.isPlaying || state.cleared) return
   const now = performance.now()
   if (now - state.lastDamageTime < 400) return
   state.health = Math.max(0, state.health - amount)
@@ -139,8 +131,53 @@ function showDeathScreen() {
   }
 }
 
+function allEnemiesDead() {
+  return enemies.length > 0 && enemies.every(e => e.state === 'dead' || e.health <= 0)
+}
+
+function checkCleared() {
+  if (state.cleared || state.isDead || !state.isPlaying) return
+  if (!allEnemiesDead()) return
+  state.cleared = true
+  state.isPlaying = false
+  showClearScreen()
+}
+
+function respawnAllEnemies() {
+  for (const enemy of enemies) {
+    enemy.health = 100
+    enemy.state = 'idle'
+    enemy.lastShot = 0
+    enemy.group.visible = true
+    enemy.group.userData.health = 100
+    const mat = enemy.body.material as THREE.MeshStandardMaterial
+    if (mat && mat.emissive) mat.emissive.setHex(0x000000)
+  }
+}
+
+function showClearScreen() {
+  document.getElementById('clear-screen')?.remove()
+  const clear = document.createElement('div')
+  clear.id = 'clear-screen'
+  clear.innerHTML = '<h1 style="color:#4ade80;margin-bottom:12px;">AREA CLEAR</h1><p style="color:#ccc;margin-bottom:8px;">You cleared the enemies.</p><p style="color:#888;font-size:13px;margin-bottom:24px;">(Temporary – will be replaced later)</p><button id="restart-btn">RESTART</button>'
+  clear.style.cssText = 'position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:rgba(0,0,0,0.85);z-index:100;font-family:system-ui,sans-serif;text-align:center;'
+  const btn = clear.querySelector('#restart-btn') as HTMLButtonElement
+  btn.style.cssText = 'padding:14px 36px;background:#1a5f3a;border:none;color:white;font-size:16px;font-weight:600;border-radius:8px;cursor:pointer;'
+  document.body.appendChild(clear)
+  btn.onclick = () => {
+    clear.remove()
+    state.health = 100; state.ammo = 30; state.reserve = 90
+    state.isDead = false; state.cleared = false; state.isPlaying = true
+    state.recoilPitch = 0; state.recoilYaw = 0
+    camera.position.set(0, 1.6, 0)
+    respawnAllEnemies()
+    updateHUD()
+    if (!isMobile) controls.lock()
+  }
+}
+
 function updateEnemies(_delta: number) {
-  if (!state.isPlaying || state.isDead) return
+  if (!state.isPlaying || state.isDead || state.cleared) return
   const playerPos = camera.position.clone(); playerPos.y = 1.0
   for (const enemy of enemies) {
     if (enemy.state === 'dead' || enemy.health <= 0) continue
@@ -293,8 +330,7 @@ function spawnImpact(point: THREE.Vector3, isEnemy: boolean) {
 }
 
 function shoot() {
-  // Always shoot if you have ammo — walls, air, or enemies
-  if (state.ammo <= 0 || !state.isPlaying || state.isDead) return
+  if (state.ammo <= 0 || !state.isPlaying || state.isDead || state.cleared) return
   const now = performance.now()
   if (now - state.lastShot < state.fireRate) return
   state.lastShot = now
@@ -305,7 +341,6 @@ function shoot() {
 
   raycaster.setFromCamera(new THREE.Vector2(0, 0), camera)
 
-  // Enemies first
   const enemyHits = raycaster.intersectObjects(targets, true)
   if (enemyHits.length > 0) {
     let obj: THREE.Object3D | null = enemyHits[0].object
@@ -322,12 +357,15 @@ function shoot() {
         m.emissive.setHex(0x440000)
         setTimeout(() => m.emissive.setHex(0x000000), 80)
       }
-      if (obj.userData.health <= 0) { obj.visible = false; if (enemy) enemy.state = 'dead' }
+      if (obj.userData.health <= 0) {
+        obj.visible = false
+        if (enemy) enemy.state = 'dead'
+        checkCleared()
+      }
       return
     }
   }
 
-  // Walls / crates / floor — still a valid shot
   const worldHits = raycaster.intersectObjects(scene.children, true)
   for (const hit of worldHits) {
     if (!hit.object.visible) continue
@@ -401,7 +439,7 @@ function resolveCollisions() {
 function animate() {
   requestAnimationFrame(animate)
   const delta = Math.min(clock.getDelta(), 0.05)
-  if (state.isPlaying && !state.isDead) {
+  if (state.isPlaying && !state.isDead && !state.cleared) {
     velocity.x -= velocity.x * 8.0 * delta
     velocity.z -= velocity.z * 8.0 * delta
     if (isMobile) {
@@ -459,4 +497,4 @@ window.addEventListener('orientationchange', () => {
 if (window.visualViewport) window.visualViewport.addEventListener('resize', onResize)
 
 animate()
-console.log('%c SWAT CLEAR – shoot anywhere + impacts', 'color:#4ade80;font-weight:bold')
+console.log('%c SWAT CLEAR – AREA CLEAR win screen', 'color:#4ade80;font-weight:bold')
